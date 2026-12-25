@@ -11,6 +11,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Bundle
+import android.os.CountDownTimer
 import android.view.Gravity
 import android.view.View
 import android.view.animation.LinearInterpolator
@@ -28,7 +29,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
 
-/** A small 3D pixel-art gold coin. The coin spins around its vertical axis. */
+/** A small 3D pixel-art gold coin. The coin spins end over end, like a real coin toss. */
 class PixelCoinView(context: Context) : View(context) {
 
     private val grid = 32
@@ -132,8 +133,8 @@ class PixelCoinView(context: Context) : View(context) {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         setMeasuredDimension(
-            (grid * px + 8 * px).toInt(),
-            (grid * px + rise + px).toInt()
+            (grid * px + 4 * px).toInt(),
+            (grid * px + rise + 4 * px).toInt()
         )
     }
 
@@ -141,10 +142,10 @@ class PixelCoinView(context: Context) : View(context) {
         val rad = Math.toRadians(angle.toDouble())
         val c = cos(rad).toFloat()
         val s = sin(rad).toFloat()
-        // Never thinner than the coin's edge, so it stays visible when turned sideways.
-        val scaleX = max(abs(c), 2f / grid)
+        // Never thinner than the coin's edge, so it stays visible when it is edge-on.
+        val scaleY = max(abs(c), 2f / grid)
         val cx = width / 2f
-        val cy = height - grid * px / 2f - px / 2f - lift
+        val cy = height - grid * px / 2f - 2 * px - lift
 
         // Three layers give the coin thickness: front face, middle edge, back face.
         val zs = floatArrayOf(-2f, 0f, 2f)
@@ -155,14 +156,14 @@ class PixelCoinView(context: Context) : View(context) {
                 2 -> backArt
                 else -> edgeArt
             }
-            drawArt(canvas, art, cx + zs[i] * s * px, cy, scaleX)
+            drawArt(canvas, art, cx, cy + zs[i] * s * px, scaleY)
         }
     }
 
-    private fun drawArt(canvas: Canvas, art: Array<IntArray>, cx: Float, cy: Float, sx: Float) {
+    private fun drawArt(canvas: Canvas, art: Array<IntArray>, cx: Float, cy: Float, sy: Float) {
         canvas.save()
         canvas.translate(cx, cy)
-        canvas.scale(sx, 1f)
+        canvas.scale(1f, sy)
         val half = grid * px / 2f
         for (r in 0 until grid) {
             for (c in 0 until grid) {
@@ -185,6 +186,13 @@ class PixelCoinView(context: Context) : View(context) {
 class MainActivity : Activity() {
 
     private val sampleRate = 44100
+    private val cooldownMs = 2 * 60 * 1000L // wait time after flipping tails
+    private var timer: CountDownTimer? = null
+
+    override fun onDestroy() {
+        timer?.cancel()
+        super.onDestroy()
+    }
 
     // ---- Sounds, generated in code (no sound files needed) ----
 
@@ -301,12 +309,36 @@ class MainActivity : Activity() {
             textSize = 24f
         }
 
+        // Locks the Flip button and counts down until the wait after a tails is over.
+        // The end time is saved, so closing and reopening the app does not skip the wait.
+        fun startCooldown() {
+            val remaining = prefs.getLong("lockUntil", 0L) - System.currentTimeMillis()
+            timer?.cancel()
+            if (remaining <= 0) {
+                flip.text = "Flip"
+                flip.isEnabled = true
+                return
+            }
+            flip.isEnabled = false
+            timer = object : CountDownTimer(remaining, 500) {
+                override fun onTick(msLeft: Long) {
+                    val secs = (msLeft + 999) / 1000
+                    flip.text = "Wait %d:%02d".format(secs / 60, secs % 60)
+                }
+
+                override fun onFinish() {
+                    flip.text = "Flip"
+                    flip.isEnabled = true
+                }
+            }.start()
+        }
+
         flip.setOnClickListener {
             flip.isEnabled = false
             play(flickSound)
             val heads = Random.nextBoolean()
             // Three full spins, plus a half turn if it lands on tails.
-            // A positive angle turns the front face toward the left.
+            // A positive angle turns the front face upward.
             val total = 360f * 3 + if (heads) 0f else 180f
 
             ValueAnimator.ofFloat(0f, 1f).apply {
@@ -329,8 +361,14 @@ class MainActivity : Activity() {
                             play(buzzSound)
                         }
                         count.text = streak.toString()
-                        prefs.edit().putInt("streak", streak).apply()
-                        flip.isEnabled = true
+                        val edit = prefs.edit().putInt("streak", streak)
+                        if (heads) {
+                            edit.apply()
+                            flip.isEnabled = true
+                        } else {
+                            edit.putLong("lockUntil", System.currentTimeMillis() + cooldownMs).apply()
+                            startCooldown()
+                        }
                     }
                 })
                 start()
@@ -346,5 +384,7 @@ class MainActivity : Activity() {
             addView(coin)
             addView(flip)
         })
+
+        startCooldown() // in case a wait from a previous tails is still running
     }
 }
