@@ -31,14 +31,13 @@ import kotlin.random.Random
 /** A small 3D pixel-art gold coin. The coin spins around its vertical axis. */
 class PixelCoinView(context: Context) : View(context) {
 
-    private val grid = 16
+    private val grid = 32
     private val density = resources.displayMetrics.density
-    private val px = (6 * density).roundToInt().coerceAtLeast(2).toFloat()
-    val rise = 110 * density
+    private val px = (3 * density).roundToInt().coerceAtLeast(2).toFloat()
+    val rise = 100 * density
 
     private var angle = 0f
     private var lift = 0f
-    private var xFrac = 1f // -1 = far left, +1 = far right
 
     private val paint = Paint().apply {
         isAntiAlias = false
@@ -72,13 +71,15 @@ class PixelCoinView(context: Context) : View(context) {
         "..XX.."
     )
 
+    private val center = (grid - 1) / 2f // 15.5 (must be declared before the art is built)
+
     private val frontArt = buildFace(glyphH)
     private val backArt = buildFace(glyphT)
     private val edgeArt = buildEdge()
 
     private fun dist(r: Int, c: Int): Float {
-        val dx = c - 7.5f
-        val dy = r - 7.5f
+        val dx = c - center
+        val dy = r - center
         return sqrt(dx * dx + dy * dy)
     }
 
@@ -87,20 +88,27 @@ class PixelCoinView(context: Context) : View(context) {
         for (r in 0 until grid) {
             for (c in 0 until grid) {
                 val d = dist(r, c)
-                val dx = c - 7.5f
-                val dy = r - 7.5f
+                val dx = c - center
+                val dy = r - center
                 art[r][c] = when {
-                    d > 7.9f -> 0
-                    d > 6.7f -> outline
-                    d > 5.0f && dx < 0 && dy < 0 && (dx + dy) < -6.5f -> shine
-                    d > 5.6f -> rim
+                    d > 15.8f -> 0
+                    d > 13.6f -> outline
+                    d > 10.0f && dx < 0 && dy < 0 && (dx + dy) < -13f -> shine
+                    d > 11.6f -> rim
                     else -> face
                 }
             }
         }
+        // Each glyph cell is drawn as a 2x2 block, centered on the coin.
         for (gr in glyph.indices) {
             for (gc in glyph[gr].indices) {
-                if (glyph[gr][gc] == 'X') art[4 + gr][5 + gc] = symbol
+                if (glyph[gr][gc] == 'X') {
+                    for (dr in 0..1) {
+                        for (dc in 0..1) {
+                            art[9 + gr * 2 + dr][10 + gc * 2 + dc] = symbol
+                        }
+                    }
+                }
             }
         }
         return art
@@ -110,40 +118,36 @@ class PixelCoinView(context: Context) : View(context) {
         val art = Array(grid) { IntArray(grid) }
         for (r in 0 until grid) {
             for (c in 0 until grid) {
-                if (dist(r, c) <= 7.9f) art[r][c] = edge
+                if (dist(r, c) <= 15.8f) art[r][c] = edge
             }
         }
         return art
     }
 
-    fun set(newAngle: Float, newLift: Float, newX: Float) {
+    fun set(newAngle: Float, newLift: Float) {
         angle = newAngle
         lift = newLift
-        xFrac = newX
         invalidate()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val coinWidth = (grid * px + 6 * px).toInt()
-        val w = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) {
-            coinWidth * 3
-        } else {
-            MeasureSpec.getSize(widthMeasureSpec)
-        }
-        setMeasuredDimension(w, (grid * px + rise + px).toInt())
+        setMeasuredDimension(
+            (grid * px + 8 * px).toInt(),
+            (grid * px + rise + px).toInt()
+        )
     }
 
     override fun onDraw(canvas: Canvas) {
         val rad = Math.toRadians(angle.toDouble())
         val c = cos(rad).toFloat()
         val s = sin(rad).toFloat()
-        val scaleX = max(abs(c), 1f / grid)
-        val travel = (width - (grid * px + 6 * px)) / 2f
-        val cx = width / 2f + xFrac * travel
+        // Never thinner than the coin's edge, so it stays visible when turned sideways.
+        val scaleX = max(abs(c), 2f / grid)
+        val cx = width / 2f
         val cy = height - grid * px / 2f - px / 2f - lift
 
         // Three layers give the coin thickness: front face, middle edge, back face.
-        val zs = floatArrayOf(-1f, 0f, 1f)
+        val zs = floatArrayOf(-2f, 0f, 2f)
         val order = (0..2).sortedByDescending { zs[it] * c } // farthest first
         for (i in order) {
             val art = when (i) {
@@ -285,15 +289,13 @@ class MainActivity : Activity() {
         }
         val coin = PixelCoinView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
                 topMargin = (16 * density).toInt()
                 bottomMargin = (16 * density).toInt()
             }
-            set(0f, 0f, 1f) // rests on the right
         }
-        var side = 1f // +1 = coin is on the right, -1 = on the left
         val flip = Button(this).apply {
             text = "Flip"
             textSize = 24f
@@ -303,29 +305,22 @@ class MainActivity : Activity() {
             flip.isEnabled = false
             play(flickSound)
             val heads = Random.nextBoolean()
-            // The coin arcs to the opposite side: right to left, then left to right, and so on.
-            val from = side
-            val to = -side
-            // Four full spins, plus a half turn if it lands on tails.
-            // Positive angle turns the front face toward the left.
-            val total = from * (360f * 4 + if (heads) 0f else 180f)
+            // Three full spins, plus a half turn if it lands on tails.
+            // A positive angle turns the front face toward the left.
+            val total = 360f * 3 + if (heads) 0f else 180f
 
             ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 1300
+                duration = 660
                 interpolator = LinearInterpolator()
                 addUpdateListener { a ->
                     val t = a.animatedValue as Float
                     val eased = 1f - (1f - t) * (1f - t)
-                    coin.set(
-                        total * eased,
-                        coin.rise * 4f * t * (1f - t),
-                        from + (to - from) * t
-                    )
+                    // The coin goes straight up and comes straight back down.
+                    coin.set(total * eased, coin.rise * 4f * t * (1f - t))
                 }
                 addListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
-                        coin.set(total, 0f, to)
-                        side = to
+                        coin.set(total, 0f)
                         if (heads) {
                             streak++
                             play(dingSound)
